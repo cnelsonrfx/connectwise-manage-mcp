@@ -13,6 +13,8 @@
  *   CW_MANAGE_REJECT_UNAUTHORIZED - Set to "false" to allow self-signed certs (default: "true")
  */
 
+import { Agent } from "undici";
+
 export interface CwManageConfig {
   baseUrl: string;
   companyId: string;
@@ -47,6 +49,7 @@ export class CwManageClient {
   private readonly clientId: string;
   private readonly apiBase: string;
   private readonly rejectUnauthorized: boolean;
+  private readonly insecureDispatcher: Agent | undefined;
 
   constructor(config: CwManageConfig) {
     // Auth: Basic base64("{companyId}+{publicKey}:{privateKey}")
@@ -59,8 +62,11 @@ export class CwManageClient {
       : `${config.baseUrl}/v4_6_release/apis/3.0`;
     this.rejectUnauthorized =
       process.env.CW_MANAGE_REJECT_UNAUTHORIZED !== "false";
+    // Per-client undici Agent for self-signed certs — scoped, no global env mutation.
+    this.insecureDispatcher = this.rejectUnauthorized
+      ? undefined
+      : new Agent({ connect: { rejectUnauthorized: false } });
   }
-
   private defaultHeaders(): Record<string, string> {
     return {
       Authorization: this.authHeader,
@@ -91,7 +97,8 @@ export class CwManageClient {
       }
     }
 
-    // For self-hosted instances with self-signed certificates
+    // For self-hosted instances with self-signed certificates use a
+    // per-client undici Agent passed via `dispatcher` (no global env mutation).
     const fetchOptions: RequestInit & { dispatcher?: unknown } = {
       method,
       headers: this.defaultHeaders(),
@@ -101,39 +108,38 @@ export class CwManageClient {
       fetchOptions.body = JSON.stringify(options.body);
     }
 
-    // Node 18+ supports rejecting unauthorized via the global agent or
-    // environment variable NODE_TLS_REJECT_UNAUTHORIZED. We set it here
-    // so callers don't have to worry about it.
-    const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    if (!this.rejectUnauthorized) {
-      process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+    if (this.insecureDispatcher) {
+      fetchOptions.dispatcher = this.insecureDispatcher;
     }
 
-    try {
-      const response = await fetch(url.toString(), fetchOptions);
+    const response = await fetch(url.toString(), fetchOptions);
 
-      if (!response.ok) {
-        const errorBody = await response.text();
-        throw new Error(
-          `ConnectWise API ${method} ${path} returned ${response.status}: ${errorBody}`,
-        );
-      }
-
-      // Some endpoints return 204 No Content
-      if (response.status === 204) {
-        return undefined as T;
-      }
-
-      return (await response.json()) as T;
-    } finally {
-      if (!this.rejectUnauthorized) {
-        if (prevTls === undefined) {
-          delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-        } else {
-          process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+    if (!response.ok) {
+      // Sanitized error: status + CW error code only. The full body may
+      // contain customer data, SQL fragments, or stack traces — do not
+      // hand it to the model.
+      let cwCode: string | undefined;
+      try {
+        const raw = await response.text();
+        if (raw) {
+          const parsed = JSON.parse(raw) as { code?: unknown };
+          if (typeof parsed.code === "string") cwCode = parsed.code;
         }
+      } catch {
+        // Body wasn't JSON or wasn't readable — swallow; we still throw below.
       }
+      const codeSuffix = cwCode ? ` (cw_code=${cwCode})` : "";
+      throw new Error(
+        `ConnectWise API ${method} ${path} returned ${response.status}${codeSuffix}`,
+      );
     }
+
+    // Some endpoints return 204 No Content
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    return (await response.json()) as T;
   }
 
   /** GET helper */
