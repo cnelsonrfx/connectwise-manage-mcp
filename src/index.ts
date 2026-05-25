@@ -71,6 +71,8 @@ import { registerOpportunityTools } from "./tools/opportunities.js";
 // ---------------------------------------------------------------------------
 
 function createMcpServer(): McpServer {
+  const READONLY = process.env.MCP_READONLY === "true";
+
   const server = new McpServer({
     name: "connectwise-manage-mcp",
     version: "1.1.5",
@@ -115,19 +117,23 @@ function createMcpServer(): McpServer {
 
   const client = new CwManageClient(config);
 
-  registerTicketTools(server, client);
-  registerCompanyTools(server, client);
-  registerContactTools(server, client);
-  registerProjectTools(server, client);
-  registerTimeEntryTools(server, client);
+  registerTicketTools(server, client, { readonly: READONLY });
+  registerCompanyTools(server, client, { readonly: READONLY });
+  registerContactTools(server, client, { readonly: READONLY });
+  registerProjectTools(server, client, { readonly: READONLY });
+  registerTimeEntryTools(server, client, { readonly: READONLY });
   registerMemberTools(server, client);
   registerConfigurationTools(server, client);
   registerServiceTools(server, client);
-  registerActivityTools(server, client);
-  registerCatalogTools(server, client);
+  registerActivityTools(server, client, { readonly: READONLY });
+  registerCatalogTools(server, client, { readonly: READONLY });
   registerHealthTools(server, client);
   registerAgreementTools(server, client);
   registerOpportunityTools(server, client);
+
+  if (READONLY) {
+    console.error("[cw-mcp] MCP_READONLY=true — write tools NOT registered");
+  }
 
   return server;
 }
